@@ -681,7 +681,7 @@
       ...CSV_RSSI, ['frames', d => d.frames], ...CSV_SEEN,
     ],
     ble: [
-      ['name', d => d.name], ['surveillance', d => d.surv], ['surv_kind', d => d.surv_kind],
+      ['name', d => d.name], ['name_source', d => d.name_src === 'card' ? 'seen.csv' : (d.name ? 'air' : '')], ['surveillance', d => d.surv], ['surv_kind', d => d.surv_kind],
       ['mac', d => d.mac], ['address_type', d => d.random ? 'random' : 'public'], ['vendor', d => d.vendor],
       ['company_id', d => d.company], ['company_name', d => d.company_name], ['kind', d => d.kind], ['connectable', d => !!d.connectable],
       ['tx_dbm', d => d.tx], ...CSV_RSSI, ['adverts', d => d.adv], ...CSV_SEEN,
@@ -1663,9 +1663,15 @@
     rows = sortRows(rows, 'ble');
     shown.ble = { rows, s, now: hostNow() };
     $('#nBle').textContent = `${(s.ble_devs || []).filter(d => d.age < 60).length} now`;
-    $('#bleNote').textContent = s.band === 'ble' ? `${rows.length} shown · ${(s.ble_devs || []).length} known · scan cycle ${fmt((s.ble || {}).cycles)}` : `${(s.ble_devs || []).length} known (stale cache — switch Mode to Bluetooth LE to refresh)`;
+    const cn = s.card_names || {}, cnTxt = cn.n ? ` · ${fmt(cn.n)} names from seen.csv` : '';
+    $('#bleNote').textContent = (s.band === 'ble' ? `${rows.length} shown · ${(s.ble_devs || []).length} known · scan cycle ${fmt((s.ble || {}).cycles)}` : `${(s.ble_devs || []).length} known (stale cache — switch Mode to Bluetooth LE to refresh)`) + cnTxt;
+    $('#bleNote').title = cn.n ? `BLE names remembered from ${cn.files.join(' + ')} in the captures folder. Pull seen.csv from the SD card's file list to refresh them.` : 'Pull seen.csv from the SD card\'s file list to name BLE devices the card has seen before.';
+    // A name from the card's seen.csv (not heard this session) is shown in italics and says where it came from.
+    const bleName = (d) => !d.name ? '<i>(unnamed)</i>'
+      : d.name_src === 'card' ? `<b><i title="Not heard this session: the name the SD card's seen.csv remembers for this address">${esc(d.name)}</i></b><br><span class="sub">name from seen.csv</span>`
+      : `<b>${esc(d.name)}</b>`;
     const bSurv = (d) => d.surv ? `<span class="surv" title="${esc(d.surv_kind)} — OUI match">${esc(d.surv)}</span>` : '';
-    renderRows($('#bleTbl tbody'), rows, d => d.mac, d => `<td class="l">${bSurv(d)}<b>${esc(d.name) || '<i>(unnamed)</i>'}</b>${d.connectable ? '' : '<br><span class="sub">non-connectable</span>'}</td>
+    renderRows($('#bleTbl tbody'), rows, d => d.mac, d => `<td class="l">${bSurv(d)}${bleName(d)}${d.connectable ? '' : '<br><span class="sub">non-connectable</span>'}</td>
       <td class="l mono">${esc(d.mac)}<br><span class="sub">${d.random ? 'random address' : 'public address'}</span></td>
       <td class="l">${esc(d.vendor)}${d.company && d.company_name !== d.vendor ? `<br><span class="sub">${esc(d.company_name)}</span>` : ''}</td>
       <td class="l">${esc(d.kind)}</td><td>${d.tx != null ? esc(d.tx) + ' dBm' : ''}</td>

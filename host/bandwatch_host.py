@@ -125,6 +125,30 @@ PCAP_FLUSH_S = 1.0      # flush a running pcap at least this often, so a crash l
 CARD_TEXT_FILES = ("events.csv", "events.old.csv", "seen.csv", "seen.old.csv", "seen.bak.csv", "seen.old.bak.csv",
                    "surveil.csv")
 CARD_PCAP_RE = re.compile(r"^bandwatch-(?:wifi|ble|802154)-[^\s/\\]+\.pcap$")
+# BLE names remembered from the card's device register (DEVELOPER §20): pulled copies of these, in load order, the
+# newer register last so its label wins. seen.old.csv is what a rotation trimmed off (devices not seen lately).
+SEEN_NAME_FILES = ("seen.old.csv", "seen.csv")
+SEEN_NAMES_MAX = 20000  # cap on remembered names (a v2 register trims itself to 2048-4096 rows; this is slack)
+
+
+def parse_seen_names(text):
+    """BLE MAC -> name from a /seen.csv v2 register (bandwatch/seen_row.h): rows 'mac,typ,label,first,last,count'
+    whose type is 'ble' and whose label is not blank. The device already replaced control characters, ',' and '"'
+    in the label with '.', and pads it with spaces to 32 bytes; the padding is stripped here. Only public BLE
+    addresses reach the register (rotating random ones are not logged), so a remembered name stays with its device.
+    Anything that is not a well-formed v2 BLE row - the header, '#' lines, v1 bare-MAC rows, a torn last line - is
+    skipped, never guessed at."""
+    out = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(",")
+        if len(parts) != 6 or parts[1].strip() != "ble" or not MAC_RE.match(parts[0]):
+            continue
+        label = "".join(c if c.isprintable() else "." for c in parts[2]).strip()
+        if label:
+            out[parts[0].lower()] = label[:32]
+    return out
 
 
 def card_file_name(path):
@@ -525,6 +549,11 @@ class Bandwatch:
         self.ble_devs = {}
         self.z_devs = {}
         self.probes = {}         # C1: probing MAC -> {"ssids": {ssid: last_ts}, "rssi", "ch", "last"}
+        # BLE names remembered from pulled copies of the card's /seen.csv: lower-case MAC -> name. Replaced whole
+        # (never mutated) so merge_ble reads it without a lock; names_info is what the dashboard shows about it.
+        self.card_names = {}
+        self.card_names_info = {"n": 0, "files": [], "t": None}
+        self.load_card_names()
         # Live LCD mirror: the device streams "M x y w h <base64 RGB565-LE>" regions while `mirror` is on and
         # ends every LVGL refresh with an "MF <seq> <complete>" marker. Regions are blitted into a back buffer;
         # `screen` (served at /screen.bin) is only replaced at a marker, so a viewer never sees a half-drawn
@@ -1157,7 +1186,7 @@ class Bandwatch:
                         kinds.append(SERVICE_UUID.get(u, f"service 0x{u:04x}"))
                 d.update({"rssi": rssi, "max": mx, "adv": adv, "last": now - age / 1000.0, "random": random_addr,
                           "company": company, "company_name": BLE_COMPANY.get(company, f"0x{company:04x}" if company else ""),
-                          "vendor": vendor, "name": name or d["name"], "appearance": appearance,
+                          "vendor": vendor, **self._ble_name(mac, name, d), "appearance": appearance,
                           "tx": None if tx == 127 else tx, "svc": svc, "svcdata": svcdata, "apple": apple,
                           "connectable": bool(flags & 1), "legacy": bool(flags & 2), "kind": ", ".join(dict.fromkeys(kinds)),
                           "surv": SURV_CAT.get(bsurv, ""), "surv_kind": SURV_KIND.get(bsurv, ""),
@@ -1167,6 +1196,44 @@ class Bandwatch:
                 if age < 4000 and (not d["hist"] or now - d["hist"][-1][0] >= 1.5):
                     d["hist"].append((round(now, 1), rssi))
             self._expire(self.ble_devs, now)
+
+    def _ble_name(self, mac, name, d):
+        """Name and its source for one BLE row. A name heard over the air ("air") always wins and is kept for the
+        session even when later adverts omit it (most only carry it in a scan response). With none heard, the name
+        the card's /seen.csv remembers for this MAC ("card") fills in; it is replaced as soon as one is heard."""
+        if name:
+            return {"name": name, "name_src": "air"}
+        if d.get("name_src") == "air" and d.get("name"):
+            return {"name": d["name"], "name_src": "air"}
+        remembered = self.card_names.get(mac.lower(), "")
+        return {"name": remembered, "name_src": "card" if remembered else ""}
+
+    def load_card_names(self):
+        """(Re)load BLE names from the pulled /seen.csv copies in the captures dir (SEEN_NAME_FILES, newer last),
+        then name the BLE devices already in the table that have no name of their own. Called at start and after
+        every completed pull of one of those files. A missing or unreadable file just contributes nothing."""
+        names, files, newest = {}, [], None
+        for fn in SEEN_NAME_FILES:
+            path = os.path.join(self.captures_dir, fn)
+            try:
+                with open(path, "rb") as f:
+                    text = f.read(4 * 1024 * 1024).decode("utf-8", "replace")
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            got = parse_seen_names(text)
+            names.update(got)
+            files.append(fn)
+            newest = mtime if newest is None else max(newest, mtime)
+        if len(names) > SEEN_NAMES_MAX:
+            names = dict(list(names.items())[-SEEN_NAMES_MAX:])
+        self.card_names = names
+        with self.dlock:
+            self.card_names_info = {"n": len(names), "files": files, "t": newest}
+            for mac, d in self.ble_devs.items():
+                if d.get("name_src") != "air":
+                    d.update(self._ble_name(mac, "", d))
+        return len(names)
 
     def merge_154(self, rows):
         now = time.time()
@@ -1436,6 +1503,9 @@ class Bandwatch:
                     f.write(bytes(r["buf"]))
                 st["path"] = path
                 self.state["log"].append(f"sd file pulled: {os.path.basename(r['name'])} ({len(r['buf'])} bytes)")
+                if os.path.basename(r["name"]) in SEEN_NAME_FILES:   # the card's device register: refresh BLE names
+                    n = self.load_card_names()
+                    self.state["log"].append(f"BLE names from the card: {n} remembered")
             except Exception as e:
                 st.pop("path", None)
                 self.state["log"].append(f"sd pull could not write the file: {e}")
@@ -1737,7 +1807,7 @@ class Bandwatch:
             "wifi_devs": wifi, "probes": probe_groups, "ble_devs": ble, "z_devs": zig, "hunt": hunt,
             "deauth": live["deauth"], "blekick": live["blekick"], "ble": live["ble"], "sd": live["sd"], "sd_read": live["sd_read"],
             "sd_rm": live["sd_rm"], "saved": live["saved"], "events": live["events"], "alerts": live["alerts"],
-            "patrol": patrol,
+            "patrol": patrol, "card_names": dict(self.card_names_info),
             "oui_source": self.oui.source,
         }
 

@@ -3,6 +3,16 @@
 Newest first. Moved here from `CLAUDE.md` (which now only points at this file). Details live in `docs/DEVELOPER.md`
 and `docs/ROADMAP.md`; open work is in `docs/BACKLOG.md`.
 
+## Unreleased
+
+Host: BLE names remembered from the SD card's device register.
+
+- **A BLE device that does not say its name this session gets the one `seen.csv` remembers.** The host reads the
+  pulled copies of `seen.csv` / `seen.old.csv` at start and after every pull of either from the card's file list.
+  Those names are shown in italics with "name from seen.csv", and a name heard over the air always wins. The CSV
+  export gains `name_source`. DEVELOPER §20.
+- Host only: no firmware change, static RAM unchanged.
+
 ## v1.21.2
 
 BOOT button: holding from Spectrum works again.

@@ -1256,6 +1256,16 @@ as rows - and the conversion is retried on the next attach. The register then fi
 met again. Going back to a v1 firmware still works: its reader takes the MAC prefix of each v2 row and skips the
 header.
 
+**BLE names on the host.** The host remembers BLE names from the register (`parse_seen_names()` /
+`load_card_names()` in `bandwatch_host.py`): it reads the pulled copies of `seen.old.csv` then `seen.csv` in the
+captures dir at start, and again after every completed `sdread` of either one, i.e. the Download button in the
+card's file list. Only `ble` rows with a non-blank label count, trimmed of their padding. A BLE device with no
+name heard this session shows the card's name for its MAC (`name_src: "card"`; the dashboard prints it in italics
+with "name from seen.csv", and the CSV export has a `name_source` column). A name heard over the air
+(`name_src: "air"`) always wins and is kept for the session. Since only public addresses are logged, those names
+stay with their device. `card_names` `{n, files, t}` in `/api/state` says what was loaded. The host never pulls
+the register by itself: a pull mounts the card (~30 KB, rule 11), and that stays a user action.
+
 **`seengen <n>`** (diagnostic, like `sdprobe`; not exposed by the host): writes `n` (1..10000) synthetic v2 rows -
 MACs `00:1b:63:xx:xx:xx` (a real OUI, globally unique, so they count), types cycling ap/sta/ble, labels
 `net-NNNNN`/`tag-NNNNN`, `last` spread over the 30 days before now (a fixed 2026 date without a clock), `first` up
